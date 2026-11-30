@@ -1231,7 +1231,7 @@ def run_inference(
     DUMP_EVERY_N = 50
     LOG_EVERY_N = 20
     print(f'Performing Dynesty sampling with {Ncores} threads')
-    with Pool() as pool:
+    with Pool(processes=Ncores) as pool:
         sampler = NestedSampler(loglikelihood_function, prior_function, ndims,
                                 bound='multi', sample=sample_meth, nlive=nlive, 
                                 pool=pool, queue_size=Ncores)
@@ -1240,15 +1240,11 @@ def run_inference(
         ncall = sampler.ncall  # internal calls
         nit = sampler.it  # internal iteration
         for it, results in enumerate(sampler.sample(dlogz=dlogz)):
-            # split up our results
-            (worst, ustar, vstar, loglstar, logvol, logwt, logz, logzvar,
-            h, nc, worst_it, boundidx, bounditer, eff, delta_logz) = results
-            # add number of function calls
-            ncall += nc
+
+            ncall += results.nc
             nit += 1
 
             if (nit % LOG_EVERY_N) == 0:
-                # print results
                 if verbose:
                     print_fn(results, nit, ncall, dlogz=dlogz)
 
@@ -1258,15 +1254,12 @@ def run_inference(
                 with open(outsamples, 'wb') as f:
                     joblib.dump(res, f)
 
-        # add the remaining live points back into our final results 
-        # (they are removed from our set of dead points each time we start sampling)
+        # Add remaining live points
         for it2, results in enumerate(sampler.add_live_points()):
-            # split up results
-            (worst, ustar, vstar, loglstar, logvol, logwt, logz, logzvar,
-            h, nc, worst_it, boundidx, bounditer, eff, delta_logz) = results
-            # print results
-            print_fn(results, nit, ncall, add_live_it=it2+1, dlogz=dlogz)
-
+            if verbose:
+                print_fn(results, nit, ncall,
+                        add_live_it=it2+1, dlogz=dlogz)
+                
     res = sampler.results
 
     with open(outsamples, 'wb') as f:
@@ -1280,4 +1273,3 @@ def run_inference(
     print(res.summary())
 
     return res
-
