@@ -127,7 +127,7 @@ def initialise_cancer(tau, mu, gamma, nu, zeta, NSIM, rng=None):
     # assume fCpG's are homozygous methylated at t=0
     mkw = np.zeros((3, NSIM), dtype = int)
     idx = np.arange(NSIM)
-    np.random.shuffle(idx)
+    rng.shuffle(idx)
     mkw[0, idx[:NSIM//2]] = 1
     mkw[2, idx[NSIM//2:]] = 1
 
@@ -595,6 +595,55 @@ def beta_lpdf(y, alpha, beta):
 
     return lpk
 
+def bias_corrected_loglikelihood(lpk, hist, order=2,
+                                 return_bias=False):
+    """
+    Calculate the log-likelihood per observed data point,
+    correcting for finite Monte Carlo sampling bias.
+
+    order:
+        0 - no correction
+        1 - first-order correction
+        2 - second-order correction
+    """
+
+    if order not in [0, 1, 2]:
+        raise ValueError("Correction order must be 0, 1 or 2")
+
+    NSIM = hist.sum()
+
+    if NSIM <= 1:
+        raise ValueError("At least two simulations are required")
+
+    weights = hist[:, None] / NSIM
+
+    log_m1 = logsumexp(lpk, axis=0, b=weights)
+
+    logBias = np.zeros_like(log_m1)
+
+    if order >= 1:
+
+        log_m2 = logsumexp(2 * lpk, axis=0, b=weights)
+
+        a = np.expm1(log_m2 - 2 * log_m1)
+
+        logBias += a / (2 * (NSIM - 1))
+
+    if order >= 2:
+
+        log_m3 = logsumexp(3 * lpk, axis=0, b=weights)
+
+        b = np.exp(log_m3 - 3 * log_m1) - 3 * a - 1
+
+        logBias += (2 * b / 3 - 3 * a**2 / 4) / NSIM**2
+
+    logl = log_m1 + logBias
+
+    if return_bias:
+        return logl, logBias
+
+    return logl
+
 def loglikelihood_perpoint_neutral(y, params, constants):
     """
     Estimates the loglikelhood value per datapoint y assuming a neutral model
@@ -657,14 +706,8 @@ def loglikelihood_perpoint_neutral(y, params, constants):
                                 -Smax / Stot], 
                             b=[1, -1])
 
-    # this is a biased estimator of the LL due to having a finite NSIM, so 
-    # we must correct for that  
-    logBias = (0.5 + 0.005 * kappa ** (4/3)) / NSIM
-
-    # p(y| mu, gamma) = sum(p(y|z)*p(z| mu, gamma))
-    # on the log scale this requires logsumexp 
-    logl = (logsumexp(lpk, axis = 0, b = hist[:, np.newaxis]) + 
-            logPenalise - np.log(NSIM) + logBias)
+    # Calculate bias-corrected log-likelihood
+    logl = bias_corrected_loglikelihood(lpk, hist, order = 2) + logPenalise
 
     return logl
 
@@ -739,12 +782,8 @@ def loglikelihood_perpoint_subclonal(y, params, constants):
                                 -Smax / Stot], 
                             b=[1, -1])
 
-    # calculate the bias due to having a finite NSIM
-    logBias = (0.5 + 0.005 * kappa ** (4/3)) / NSIM - np.log(NSIM)
-
-    # p(y| mu, gamma) = sum(p(y|z)*p(z| mu, gamma))
-    # on the log scale this requires logsumexp 
-    logl = logsumexp(lpk, axis = 0, b = hist[:, np.newaxis]) + logPenalise + logBias
+    # Calculate bias-corrected log-likelihood
+    logl = bias_corrected_loglikelihood(lpk, hist, order = 2) + logPenalise
 
     return logl
 
@@ -826,13 +865,9 @@ def loglikelihood_perpoint_independent(y, params, constants):
                                 -Smax / Stot], 
                             b=[1, -1])
 
-    # calculate the bias due to having a finite NSIM
-    logBias = (0.5 + 0.005 * kappa ** (4/3)) / NSIM - np.log(NSIM)
-
-    # p(y| mu, gamma) = sum(p(y|z)*p(z| mu, gamma))
-    # on the log scale this requires logsumexp 
-    logl = logsumexp(lpk, axis = 0, b = hist[:, np.newaxis]) + logPenalise + logBias
-
+    # Calculate bias-corrected log-likelihood
+    logl = bias_corrected_loglikelihood(lpk, hist, order = 2) + logPenalise
+    
     return logl
 
 def loglikelihood_perpoint(y, params, constants, mode):
@@ -1232,10 +1267,10 @@ def run_inference(
             # print results
             print_fn(results, nit, ncall, add_live_it=it2+1, dlogz=dlogz)
 
+    res = sampler.results
+
     with open(outsamples, 'wb') as f:
         joblib.dump(res, f)
-
-    res = sampler.results
 
     t1 = time()
     timesampler = int(t1-t0)
